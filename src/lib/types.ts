@@ -15,7 +15,26 @@ export type Kind =
   | 'other_in'
   | 'other_out'
 
-export type FeeType = 'send' | 'withdraw' | 'paybill' | 'till' | 'fuliza' | 'other'
+export const KINDS: Kind[] = [
+  'income',
+  'deposit',
+  'send',
+  'paybill',
+  'till',
+  'withdraw',
+  'airtime',
+  'fuliza_draw',
+  'fuliza_repay',
+  'savings_in',
+  'savings_out',
+  'fee',
+  'reversal',
+  'other_in',
+  'other_out',
+]
+export const FEE_TYPES: FeeType[] = ['send', 'withdraw', 'paybill', 'till', 'fuliza', 'other']
+
+export type FeeType ='send' | 'withdraw' | 'paybill' | 'till' | 'fuliza' | 'other'
 
 export interface Txn {
   /** Stable de-duplication key (receipt + time + details + amounts). */

@@ -3,6 +3,7 @@ import type { Txn } from './types'
 
 const TXNS = 'txns.v1'
 const OVR = 'overrides.v1'
+const LAST = 'lastBackup.v1'
 
 export async function loadTxns(): Promise<Txn[]> {
   return (await get<Txn[]>(TXNS)) ?? []
@@ -22,9 +23,16 @@ export async function loadOverrides(): Promise<Record<string, string>> {
 export async function saveOverrides(o: Record<string, string>) {
   await set(OVR, o)
 }
+export async function loadLastBackup(): Promise<number | null> {
+  return (await get<number>(LAST)) ?? null
+}
+export async function saveLastBackup(ms: number) {
+  await set(LAST, ms)
+}
 export async function wipe() {
   await del(TXNS)
   await del(OVR)
+  await del(LAST)
 }
 
 export function mergeTxns(a: Txn[], b: Txn[]): Txn[] {

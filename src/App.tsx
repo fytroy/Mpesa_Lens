@@ -4,8 +4,21 @@ import { CATEGORIES, analyze, categorise, completed } from './lib/analyze'
 import { demoCsv } from './lib/demo'
 import { parseCsvStatement } from './lib/parse'
 import { PasswordNeeded, parseFile } from './lib/pdf'
-import { loadOverrides, loadTxns, mergeTxns, saveOverrides, saveTxns, wipe } from './lib/store'
+import { BackupPasswordNeeded, createBackup, readBackup } from './lib/backup'
+import {
+  loadLastBackup,
+  loadOverrides,
+  loadTxns,
+  mergeTxns,
+  saveLastBackup,
+  saveOverrides,
+  saveTxns,
+  wipe,
+} from './lib/store'
 import type { Txn } from './lib/types'
+
+const DAY = 86_400_000
+const BACKUP_STALE_DAYS = 30
 
 type Tab = 'overview' | 'spend' | 'fees' | 'recurring' | 'activity'
 const TABS: [Tab, string][] = [
@@ -27,12 +40,16 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [notes, setNotes] = useState<string[]>([])
   const [pending, setPending] = useState<{ file: File; wrong: boolean } | null>(null)
+  const [pendingRestore, setPendingRestore] = useState<{ file: File; wrong: boolean } | null>(null)
+  const [lastBackup, setLastBackup] = useState<number | null>(null)
+  const [showBackup, setShowBackup] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     void (async () => {
       setTxns(await loadTxns())
       setOverrides(await loadOverrides())
+      setLastBackup(await loadLastBackup())
       setReady(true)
     })()
   }, [])
@@ -65,11 +82,82 @@ export default function App() {
     [addTxns],
   )
 
+  const restoreFile = useCallback(
+    async (file: File, passphrase?: string) => {
+      setBusy(true)
+      try {
+        const data = await readBackup(await file.text(), passphrase)
+        setPendingRestore(null)
+        const merged = mergeTxns(txns, data.txns)
+        const added = merged.length - txns.length
+        const nextOverrides = { ...data.overrides, ...overrides }
+        setTxns(merged)
+        setOverrides(nextOverrides)
+        await saveTxns(merged)
+        await saveOverrides(nextOverrides)
+        if (data.exportedAt && (lastBackup === null || data.exportedAt > lastBackup)) {
+          setLastBackup(data.exportedAt)
+          await saveLastBackup(data.exportedAt)
+        }
+        setShowBackup(false)
+        setNotes([`Restored backup: ${added} new transaction${added === 1 ? '' : 's'} added, ${data.txns.length - added} already here.`])
+      } catch (e) {
+        if (e instanceof BackupPasswordNeeded) setPendingRestore({ file, wrong: e.wrong })
+        else setNotes([(e as Error).message])
+      } finally {
+        setBusy(false)
+      }
+    },
+    [txns, overrides, lastBackup],
+  )
+
+  const exportBackup = async (passphrase?: string) => {
+    setBusy(true)
+    try {
+      const json = await createBackup({ txns, overrides }, passphrase)
+      const name = `mpesa-lens-backup-${new Date().toISOString().slice(0, 10)}${passphrase ? '-encrypted' : ''}.json`
+      const file = new File([json], name, { type: 'application/json' })
+      const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean }
+      let done = false
+      if (nav.canShare?.({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: 'M-Pesa Lens backup' })
+          done = true
+        } catch (e) {
+          if ((e as DOMException).name === 'AbortError') return // user closed the share sheet
+        }
+      }
+      if (!done) {
+        const url = URL.createObjectURL(file)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = name
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      }
+      const now = Date.now()
+      setLastBackup(now)
+      await saveLastBackup(now)
+      setNotes([`Backup ${passphrase ? '(encrypted) ' : ''}saved as ${name}. Keep it somewhere outside this phone's browser, like iCloud Drive.`])
+    } catch (e) {
+      setNotes([`Could not create the backup: ${(e as Error).message}`])
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const onPick = async (files: FileList | null) => {
     if (!files) return
-    for (const f of Array.from(files)) await importFile(f)
+    for (const f of Array.from(files)) {
+      if (f.type === 'application/json' || /\.json$/i.test(f.name)) await restoreFile(f)
+      else await importFile(f)
+    }
     if (fileRef.current) fileRef.current.value = ''
   }
+
+  const backupStale = txns.length > 0 && (lastBackup === null || Date.now() - lastBackup > BACKUP_STALE_DAYS * DAY)
 
   const loadDemo = async () => {
     const res = parseCsvStatement(demoCsv())
@@ -81,6 +169,7 @@ export default function App() {
     await wipe()
     setTxns([])
     setOverrides({})
+    setLastBackup(null)
     setNotes([])
   }
 
@@ -104,22 +193,63 @@ export default function App() {
           </p>
         </div>
         {a && (
-          <button className="ghost" onClick={() => fileRef.current?.click()} disabled={busy}>
-            + Add
-          </button>
+          <div className="row">
+            <button className="ghost" onClick={() => setShowBackup(true)} disabled={busy}>
+              Backup
+            </button>
+            <button className="ghost" onClick={() => fileRef.current?.click()} disabled={busy}>
+              + Add
+            </button>
+          </div>
         )}
       </header>
 
       <input
         ref={fileRef}
         type="file"
-        accept=".pdf,.csv,application/pdf,text/csv"
+        accept=".pdf,.csv,.json,application/pdf,text/csv,application/json"
         multiple
         hidden
         onChange={(e) => void onPick(e.target.files)}
       />
 
-      {pending && <PasswordDialog wrong={pending.wrong} onCancel={() => setPending(null)} onSubmit={(p) => void importFile(pending.file, p)} />}
+      {pending && (
+        <PasswordDialog
+          title="Statement password"
+          wrong={pending.wrong}
+          message="This PDF is password-protected. The password is used on this device only."
+          onCancel={() => setPending(null)}
+          onSubmit={(p) => void importFile(pending.file, p)}
+        />
+      )}
+      {pendingRestore && (
+        <PasswordDialog
+          title="Backup passphrase"
+          wrong={pendingRestore.wrong}
+          message="This backup is encrypted. Enter the passphrase you chose when you made it."
+          onCancel={() => setPendingRestore(null)}
+          onSubmit={(p) => void restoreFile(pendingRestore.file, p)}
+        />
+      )}
+      {showBackup && (
+        <BackupSheet
+          count={txns.filter(completed).length}
+          lastBackup={lastBackup}
+          busy={busy}
+          onExport={(p) => void exportBackup(p)}
+          onRestore={() => fileRef.current?.click()}
+          onClose={() => setShowBackup(false)}
+        />
+      )}
+
+      {backupStale && !showBackup && (
+        <div className="notes warn" role="status">
+          <p>{lastBackup === null ? 'You have no backup yet.' : `Your last backup was ${Math.floor((Date.now() - lastBackup) / DAY)} days ago.`} iOS can clear a web app's storage.</p>
+          <button className="link" onClick={() => setShowBackup(true)}>
+            Back up now
+          </button>
+        </div>
+      )}
 
       {notes.length > 0 && (
         <div className="notes" role="status">
@@ -133,7 +263,7 @@ export default function App() {
       )}
 
       {!a ? (
-        <Empty busy={busy} onPick={() => fileRef.current?.click()} onDemo={() => void loadDemo()} />
+        <Empty busy={busy} onPick={() => fileRef.current?.click()} onDemo={() => void loadDemo()} onRestore={() => fileRef.current?.click()} />
       ) : (
         <main>
           {tab === 'overview' && <Overview a={a} />}
@@ -166,7 +296,17 @@ export default function App() {
   )
 }
 
-function Empty({ busy, onPick, onDemo }: { busy: boolean; onPick: () => void; onDemo: () => void }) {
+function Empty({
+  busy,
+  onPick,
+  onDemo,
+  onRestore,
+}: {
+  busy: boolean
+  onPick: () => void
+  onDemo: () => void
+  onRestore: () => void
+}) {
   return (
     <main className="empty">
       <div className="hero-icon" aria-hidden>
@@ -178,6 +318,9 @@ function Empty({ busy, onPick, onDemo }: { busy: boolean; onPick: () => void; on
       </p>
       <button className="primary" onClick={onPick} disabled={busy}>
         {busy ? 'Reading…' : 'Choose statement'}
+      </button>
+      <button className="ghost" onClick={onRestore} disabled={busy}>
+        Restore from backup
       </button>
       <button className="ghost" onClick={onDemo} disabled={busy}>
         Try with demo data
@@ -193,18 +336,30 @@ function Empty({ busy, onPick, onDemo }: { busy: boolean; onPick: () => void; on
   )
 }
 
-function PasswordDialog({ wrong, onSubmit, onCancel }: { wrong: boolean; onSubmit: (p: string) => void; onCancel: () => void }) {
+function PasswordDialog({
+  title,
+  message,
+  wrong,
+  onSubmit,
+  onCancel,
+}: {
+  title: string
+  message: string
+  wrong: boolean
+  onSubmit: (p: string) => void
+  onCancel: () => void
+}) {
   const [p, setP] = useState('')
   return (
-    <div className="modal" role="dialog" aria-modal="true" aria-label="PDF password">
+    <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
       <form
         onSubmit={(e) => {
           e.preventDefault()
           onSubmit(p)
         }}
       >
-        <h3>Statement password</h3>
-        <p>{wrong ? 'That password did not work. Try again.' : 'This PDF is password-protected. The password is used on this device only.'}</p>
+        <h3>{title}</h3>
+        <p>{wrong ? 'That did not work. Try again.' : message}</p>
         <input type="password" autoFocus value={p} onChange={(e) => setP(e.target.value)} autoComplete="off" />
         <div className="row">
           <button type="button" className="ghost" onClick={onCancel}>
@@ -215,6 +370,62 @@ function PasswordDialog({ wrong, onSubmit, onCancel }: { wrong: boolean; onSubmi
           </button>
         </div>
       </form>
+    </div>
+  )
+}
+
+function BackupSheet({
+  count,
+  lastBackup,
+  busy,
+  onExport,
+  onRestore,
+  onClose,
+}: {
+  count: number
+  lastBackup: number | null
+  busy: boolean
+  onExport: (passphrase?: string) => void
+  onRestore: () => void
+  onClose: () => void
+}) {
+  const [encrypt, setEncrypt] = useState(true)
+  const [pass, setPass] = useState('')
+  const [again, setAgain] = useState('')
+  const tooShort = encrypt && pass.length < 8
+  const mismatch = encrypt && pass !== again
+  return (
+    <div className="modal" role="dialog" aria-modal="true" aria-label="Backup and restore">
+      <div className="sheet">
+        <h3>Backup &amp; restore</h3>
+        <p>
+          {count} transactions on this device.{' '}
+          {lastBackup ? `Last backup: ${fmtDate(lastBackup)}.` : 'No backup made yet.'}
+        </p>
+        <label className="check">
+          <input type="checkbox" checked={encrypt} onChange={(e) => setEncrypt(e.target.checked)} />
+          Encrypt with a passphrase (recommended)
+        </label>
+        {encrypt && (
+          <>
+            <input type="password" placeholder="Passphrase (8+ characters)" value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="new-password" />
+            <input type="password" placeholder="Repeat passphrase" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" />
+            <p className="hint">If you forget the passphrase the backup cannot be recovered. It is never stored or sent anywhere.</p>
+          </>
+        )}
+        {!encrypt && <p className="hint">An unencrypted backup contains your full transaction history, including counterparty names.</p>}
+        <button className="primary" disabled={busy || count === 0 || tooShort || mismatch} onClick={() => onExport(encrypt ? pass : undefined)}>
+          {busy ? 'Working…' : 'Export backup'}
+        </button>
+        {encrypt && pass.length > 0 && (tooShort || mismatch) && <p className="hint">{tooShort ? 'Use at least 8 characters.' : 'The passphrases do not match.'}</p>}
+        <p className="hint">On iPhone this opens the share sheet. Choose "Save to Files" and pick iCloud Drive.</p>
+        <button className="ghost" onClick={onRestore} disabled={busy}>
+          Restore from a backup file…
+        </button>
+        <button className="link" onClick={onClose}>
+          Close
+        </button>
+      </div>
     </div>
   )
 }

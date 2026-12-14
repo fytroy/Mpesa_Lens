@@ -94,5 +94,13 @@ small { display: block; color: var(--mute); font-size: 12px; }
 .modal p { margin: 0; color: var(--mute); font-size: 14px; }
 .modal input { font: inherit; padding: 12px; border-radius: 12px; background: var(--bg); color: var(--text); border: 1px solid var(--line); }
 .row { display: flex; gap: 10px; }
+.top .row { gap: 6px; }
+.notes.warn { border-color: color-mix(in srgb, var(--amber) 55%, var(--line)); }
+.sheet { background: var(--card); border-radius: 20px; padding: 20px; width: 100%; max-width: 380px; display: grid; gap: 10px; border: 1px solid var(--line); max-height: 90dvh; overflow: auto; }
+.sheet h3 { margin: 0; color: var(--text); font-size: 17px; text-transform: none; letter-spacing: 0; }
+.sheet p { margin: 0; color: var(--mute); font-size: 14px; }
+.sheet .hint { font-size: 12.5px; }
+.sheet input[type='password'] { font: inherit; padding: 12px; border-radius: 12px; background: var(--bg); color: var(--text); border: 1px solid var(--line); }
+.check { display: flex; gap: 10px; align-items: center; font-size: 14px; }
 .row .primary { width: auto; flex: 1; }
 .foot { margin: 18px 0 6px; text-align: center; color: var(--mute); font-size: 12px; }
